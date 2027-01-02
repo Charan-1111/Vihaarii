@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from agents.final_agent import final_agent
 from agents.itinerary import itinerary_agent
 from services.schedule_evidence import Venue
 from tests.test_evidence import INTENT
@@ -52,10 +53,14 @@ class AttractionTests(unittest.TestCase):
         evidence = json.loads(first.args[0][1].content)["planning_evidence"]
         self.assertEqual([a["source_id"] for a in evidence["attractions"]], [source])
         self.assertIn("at least 60 minutes", retry.args[0][1].content)
-        plan = result["itinerary"]
+        plan = result["itinerary_agent_result"]["data"]
         activity = plan["days"][0]["activities"][0]
         self.assertEqual(activity["duration_status"], "MINIMUM_CHECKED")
         self.assertEqual(activity["lat"], 15)
+        self.assertEqual(result["itinerary_agent_result"]["evidence_ids"], [source])
+        final = asyncio.run(final_agent({**self.state, **result}))
+        self.assertEqual(final["final_agent_result"]["evidence_ids"], [source])
+        self.assertIn("1 day", final["final_agent_result"]["data"]["validated_answer"])
         self.assertEqual(plan["venue_sources"][source]["provider"], "attraction_feed")
 
     def test_reject_wrong_location_or_stale_reference(self):
@@ -65,7 +70,7 @@ class AttractionTests(unittest.TestCase):
                 dict(stop("09:00", 90, location=name), attraction_id=source)
             )
             result = asyncio.run(itinerary_agent(self.state))
-            self.assertIsNone(result["itinerary"])
+            self.assertIsNone(result["itinerary_agent_result"]["data"])
             self.assertEqual(result["itinerary_validation_errors"][0]["code"], "INVALID_ATTRACTION")
 
     def test_recommendation_is_advisory(self):
@@ -75,7 +80,7 @@ class AttractionTests(unittest.TestCase):
         self.model.ainvoke.return_value = draft(stop("09:00", 5))
         result = asyncio.run(itinerary_agent(self.state))
         self.assertEqual(result["llm_calls"], 1)
-        visit = result["itinerary"]["days"][0]["activities"][0]
+        visit = result["itinerary_agent_result"]["data"]["days"][0]["activities"][0]
         self.assertIn("95 minutes", visit["duration_warning"])
         self.assertEqual(visit["duration_status"], "ESTIMATED")
 
@@ -87,7 +92,7 @@ class AttractionTests(unittest.TestCase):
         )
         with patch("tools.attraction_tool.httpx.get", side_effect=httpx.ReadTimeout("timeout")):
             result = asyncio.run(itinerary_agent(self.state))
-        visit, rest = result["itinerary"]["days"][0]["activities"]
+        visit, rest = result["itinerary_agent_result"]["data"]["days"][0]["activities"]
         self.assertEqual(visit["suggested_visit_minutes"], 78)
         self.assertEqual(rest["duration_status"], "UNVERIFIED")
         self.assertEqual(rest["source_ids"], [])

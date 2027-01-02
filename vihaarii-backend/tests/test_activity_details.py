@@ -41,7 +41,7 @@ class ActivityDetailsTests(TestCase):
         intent = dict(INTENT, children=1, infants=1)
 
         with patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=plan)):
-            output = asyncio.run(itinerary_agent({"travel_intent": intent}))["itinerary"]
+            output = asyncio.run(itinerary_agent({"travel_intent": intent}))["itinerary_agent_result"]["data"]
 
         first = output["days"][0]["activities"][0]
         self.assertEqual(first["estimated_cost"], "0.10")
@@ -90,7 +90,7 @@ class ActivityDetailsTests(TestCase):
         ]
         plan = draft(stop("10:00", 60), stop("11:00", 60, location="Park"))
         with patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=plan)):
-            output = asyncio.run(itinerary_agent({"travel_intent": INTENT}))["itinerary"]
+            output = asyncio.run(itinerary_agent({"travel_intent": INTENT}))["itinerary_agent_result"]["data"]
 
         museum, park = output["days"][0]["activities"]
         source_id, = museum["source_ids"]

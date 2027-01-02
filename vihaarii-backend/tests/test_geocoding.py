@@ -178,3 +178,8 @@ class GeocodingTests(unittest.IsolatedAsyncioTestCase):
         result = await run_travel_agent(graph, "fly")
         self.assertEqual(result["flight_results"]["status"], "FAILED")
         self.assertIn("verify the location", result["answer"])
+        snapshot = await graph.aget_state({"configurable": {"thread_id": result["thread_id"]}})
+        flight = snapshot.values["flight_agent_result"]
+        self.assertEqual(flight["status"], "SKIPPED")
+        self.assertEqual(flight["warnings"], ["LOCATION_RESOLUTION_FAILED"])
+        self.assertIsNone(flight["data"])

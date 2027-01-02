@@ -13,8 +13,9 @@ from gaurdrails.evidence_validator import validate_claims
 from gaurdrails.itinerary_validator import validate_itinerary_requirements
 from logic import run_travel_agent
 from models import TravelIntent, TripItinerary
+from models.agent_types import FlightAgentResult, HotelAgentResult
 from models.final_response import FinalTravelDraft
-from services.evidence_builder import build_travel_evidence
+from services.evidence_builder import build_travel_evidence, current_evidence, normalize_searches
 
 INTENT = dict(destination="Goa", departure_date="2099-02-01", return_date="2099-02-01",
               requested_services=["itinerary"], adults=2, dietary_preferences=["vegetarian"])
@@ -33,13 +34,27 @@ FLIGHTS = dict(provider="aviationstack", status="SUCCESS", data_type="FLIGHT_STA
 ])
 
 
+def flight_result():
+    return FlightAgentResult(
+        agent_name="flight_agent", task_id="test.flight_agent",
+        status="SUCCESS", data=FLIGHTS, execution_time_ms=1,
+    ).model_dump(mode="json")
+
+
+def hotel_result():
+    return HotelAgentResult(
+        agent_name="hotel_agent", task_id="test.hotel_agent",
+        status="PARTIAL_SUCCESS", data=HOTELS, errors=["X"], execution_time_ms=1,
+    ).model_dump(mode="json")
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.state = dict(request_id="test", user_query="SECRET_QUERY", travel_intent=dict(
             INTENT, requested_services=["flight", "hotel", "itinerary"]),
-            flight_results=FLIGHTS, hotel_results=HOTELS)
-        self.evidence = build_travel_evidence(self.state)
-        self.state["travel_evidence"] = self.evidence.model_dump(mode="json")
+            flight_agent_result=flight_result(), hotel_agent_result=hotel_result())
+        self.state.update(normalize_searches(self.state))
+        self.evidence = current_evidence(self.state)
 
     def test_prompts_and_fallback(self):
         with patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=PLAN)) as planner, \
@@ -56,7 +71,9 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotIn("example.org", data.content)
         self.assertIn("vegetarian", planner.ainvoke.call_args.args[0][1].content)
         self.assertNotIn("Museum visit", selector.ainvoke.call_args.args[0][1].content)
-        self.assertTrue(result["response_validation_errors"])
+        self.assertTrue(result["final_agent_result"]["data"]["validation_issues"])
+        expected = self.evidence.flights[:3] + self.evidence.hotel_research[:3]
+        self.assertEqual(result["final_agent_result"]["evidence_ids"], [r.source_id for r in expected])
         answer = result["messages"][0].content
         self.assertIn("AB100", answer)
         self.assertIn("unverified", answer)
@@ -94,11 +111,11 @@ class EvidenceTests(unittest.TestCase):
         ])) as model:
             result = asyncio.run(itinerary_agent(self.state))
         self.assertEqual(result["llm_calls"], 3)
-        self.assertIsNotNone(result["itinerary"])
+        self.assertIsNotNone(result["itinerary_agent_result"]["data"])
         self.assertNotIn("SECRET", str(model.ainvoke.call_args_list))
         with patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=dict(PLAN, days=[]))):
             result = asyncio.run(itinerary_agent(self.state))
-        self.assertIsNone(result["itinerary"])
+        self.assertIsNone(result["itinerary_agent_result"]["data"])
         self.assertTrue(result["itinerary_validation_errors"])
 
     def test_bounded_preferences(self):
@@ -114,7 +131,7 @@ class EvidenceGraphTests(unittest.IsolatedAsyncioTestCase):
             TravelIntent(**dict(INTENT, requested_services=["hotel"], return_date="2099-02-02")),
             TravelIntent(requested_services=["itinerary"], return_date="2099-02-01", dietary_preferences=[]),
         ]))
-        self.enterContext(patch("graph.builder.hotel_agent", return_value={"hotel_results": HOTELS}))
+        self.enterContext(patch("agents.hotel.tavily_search", return_value=HotelAgentResult.model_validate(hotel_result()).data))
         self.enterContext(patch("agents.final_agent.structured_llm", ainvoke=AsyncMock(return_value={"claims": []})))
         planner = self.enterContext(patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=PLAN)))
         graph = build_travel_agent([], None, InMemorySaver())

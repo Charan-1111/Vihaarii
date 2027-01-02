@@ -73,7 +73,7 @@ class FeasibilityTests(unittest.TestCase):
 
     def test_repair_uses_existing_slack_and_rounds_up(self):
         self.model.ainvoke.return_value = trip()
-        plan = asyncio.run(itinerary_agent(self.state))["itinerary"]
+        plan = asyncio.run(itinerary_agent(self.state))["itinerary_agent_result"]["data"]
         self.assertIn("73.0,15.0;74.0,16.0", self.get.call_args.args[0])
         first, last = plan["days"][0]["activities"]
         self.assertEqual(first["transfer_minutes"], 16)
@@ -91,13 +91,13 @@ class FeasibilityTests(unittest.TestCase):
         result = asyncio.run(itinerary_agent(self.state))
         self.get.assert_called_once()
         self.assertEqual(result["llm_calls"], 2)
-        record = result["itinerary"]["days"][0]["activities"][0]
+        record = result["itinerary_agent_result"]["data"]["days"][0]["activities"][0]
         self.assertEqual(record["route_to_next"]["duration_seconds"], 300)
 
     def test_impossible_schedule_not_published(self):
         self.model.ainvoke.return_value = trip("10:15")
         result = asyncio.run(itinerary_agent(self.state))
-        self.assertIsNone(result["itinerary"])
+        self.assertIsNone(result["itinerary_agent_result"]["data"])
         self.assertEqual(
             result["itinerary_validation_errors"][0]["code"],
             "INSUFFICIENT_TRANSFER_TIME",
@@ -108,7 +108,7 @@ class FeasibilityTests(unittest.TestCase):
         self.model.ainvoke.return_value = trip()
         self.get.side_effect = [httpx.ReadTimeout("secret"), matrix(None), matrix(-1)]
         for _ in range(3):
-            plan = asyncio.run(itinerary_agent(self.state))["itinerary"]
+            plan = asyncio.run(itinerary_agent(self.state))["itinerary_agent_result"]["data"]
             issues = plan["feasibility"]["issues"]
             self.assertIn("ROUTE_UNKNOWN", [i["code"] for i in issues])
             self.assertEqual(plan["feasibility"]["routes_checked"], 0)

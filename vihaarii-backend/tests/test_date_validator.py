@@ -22,7 +22,7 @@ class DateValidationTests(unittest.TestCase):
         result = self.validate(["flight", "hotel", "itinerary"], limit + 1)
         self.assertEqual(result["missing_fields"], ["itinerary_duration_exceeded"])
         self.assertTrue(result["clarification_required"])
-        self.assertIn(str(limit), clarification_agent(result)["clarification_message"])
+        self.assertIn(str(limit), clarification_agent(result)["clarification_agent_result"]["data"]["message"])
 
     def test_other_services(self):
         self.assertEqual(self.validate(["flight", "hotel"], 365)["missing_fields"], [])

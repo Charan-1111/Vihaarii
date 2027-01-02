@@ -6,10 +6,11 @@ from models.final_response import FinalTravelDraft
 
 
 def render_response(evidence: TravelEvidence, services: set[str], draft: FinalTravelDraft | None,
-                    itinerary: dict | None, itinerary_errors: list[dict] | None = None) -> tuple[str, list[str]]:
+                    itinerary: dict | None, itinerary_errors: list[dict] | None = None) -> tuple[str, list[str], list[str]]:
     errors = validate_claims(draft, evidence, services) if draft else []
     selected = {c.source_id for c in draft.claims} if draft and not errors else set()
     sections = []
+    source_ids = []
     if "flight" in services:
         if evidence.geocoding_failed:
             sections.append("I couldn't verify the location. Please retry or provide airport codes.")
@@ -23,6 +24,7 @@ def render_response(evidence: TravelEvidence, services: set[str], draft: FinalTr
             if evidence.flight_status == "PARTIAL_SUCCESS":
                 lines.append("Some flight records could not be retrieved or validated.")
             for flight in records[:MAX_DISPLAY_FLIGHTS]:
+                source_ids.append(flight.source_id)
                 lines.append(f"- {flight.flight_number} ({flight.origin_iata} → "
                              f"{flight.destination_iata}) was reported as {flight.operational_status}.")
             lines.append("Schedules for your dates, fares and seat availability are unverified.")
@@ -34,11 +36,14 @@ def render_response(evidence: TravelEvidence, services: set[str], draft: FinalTr
         elif not evidence.hotel_research:
             sections.append("I couldn't retrieve hotel research.")
         else:
-            indices = [
-                str(i)
-                for i, hotel in enumerate(evidence.hotel_research, 1)
-                if not selected or hotel.source_id in selected
-            ][:MAX_DISPLAY_HOTELS]
+            indices = []
+            for index, hotel in enumerate(evidence.hotel_research, 1):
+                if selected and hotel.source_id not in selected:
+                    continue
+                if len(indices) >= MAX_DISPLAY_HOTELS:
+                    break
+                indices.append(str(index))
+                source_ids.append(hotel.source_id)
             prefix = "Some sources could not be retrieved. " if evidence.hotel_status == "PARTIAL_SUCCESS" else ""
             sections.append(f"**Hotel research**\n{prefix}See search results {', '.join(indices)}. "
                             "Confirm rates and room availability with the property.")
@@ -77,4 +82,4 @@ def render_response(evidence: TravelEvidence, services: set[str], draft: FinalTr
                 itinerary_failure_message(itinerary_errors or [])
                 or "I couldn't validate the itinerary. Please try again."
             )
-    return "\n\n".join(sections) or "Which travel services would you like?", errors
+    return "\n\n".join(sections) or "Which travel services would you like?", errors, source_ids

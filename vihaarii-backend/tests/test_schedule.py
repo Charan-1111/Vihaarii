@@ -78,7 +78,7 @@ class ScheduleTests(unittest.TestCase):
     def test_budget_assessed_once(self, assess):
         with patch("agents.itinerary.structured_llm", ainvoke=AsyncMock(return_value=PLAN)):
             result = asyncio.run(itinerary_agent({"travel_intent": INTENT}))
-        self.assertIsNotNone(result["itinerary"])
+        self.assertIsNotNone(result["itinerary_agent_result"]["data"])
         assess.assert_called_once()
 
     def test_retries_and_response(self):
@@ -88,6 +88,7 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("previous one ends", model.ainvoke.call_args.args[0][1].content)
         response = TravelResponse(
             thread_id="x", answer="ok", travel_intent=INTENT, planning_status="COMPLETE",
+            itinerary=result["itinerary_agent_result"]["data"],
             service_status={"itinerary": "SUCCESS"}, budget={"status": "NO_BUDGET", "currency": "INR", "known_subtotal": 100}, **result
         )
         self.assertEqual(str(response.itinerary.days[0].date), INTENT["departure_date"])
@@ -109,5 +110,5 @@ class ScheduleTests(unittest.TestCase):
                 result = asyncio.run(itinerary_agent({"travel_intent": INTENT}))
             self.assertEqual(result["llm_calls"], count)
             self.assertNotIn("SECRET", str(result))
-            self.assertIsNone(result["itinerary"])
+            self.assertIsNone(result["itinerary_agent_result"]["data"])
         self.assertEqual(sleep.call_count, 4)

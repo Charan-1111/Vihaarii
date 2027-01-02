@@ -1,4 +1,5 @@
 QUESTIONS = {
+    "intent_unavailable": "I couldn't process your latest message. Please send it again.",
     "origin_not_found": "I couldn't match your origin. Please provide the city and region, or departure airport code.",
     "destination_not_found": "I couldn't match your destination. Please provide the city and region, or arrival airport code.",
     "origin" : "Which city will you be travelling from?",
