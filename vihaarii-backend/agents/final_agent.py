@@ -13,6 +13,7 @@ from models.agent_types import FinalAgentResult
 from models.final_response import FinalTravelDraft
 from models.travel_intent import TravelIntent
 from services.agent_context import build_agent_context, get_itinerary_agent_result
+from services.agent_contracts import domain_data, itinerary_sources
 from services.agent_execution import build_task_id, elapsed_ms
 from services.evidence_builder import current_evidence
 from services.generation import Generation, OUTPUT_SECONDS
@@ -84,10 +85,14 @@ async def final_agent(state: TravelState):
         metric("output_fallback_total", reason=run.errors[0].code)
 
     with span(run.request_id, "output.render"):
-        answer, issues = render_response(
-            evidence, services, draft, state.get("itinerary"),
+        answer, issues, source_ids = render_response(
+            evidence, services, draft, domain_data(state, "itinerary"),
             itinerary_errors=state.get("itinerary_validation_errors"),
         )
+
+    if "itinerary" in services and agent_context["itinerary"]["available"]:
+        used = itinerary_sources(itinerary_result.data)
+        source_ids.extend(source for source in used if source in itinerary_result.evidence_ids)
 
     # Include trip details when flight selection falls back to provider order.
     if run.errors:
@@ -117,7 +122,7 @@ async def final_agent(state: TravelState):
         for issue in run.errors
     ] + issues
 
-    fallback_used = bool(run.errors)
+    fallback_used = bool(run.errors or issues)
 
     # Construct the typed final agent payload
     final_data = FinalAgentData(
@@ -151,6 +156,7 @@ async def final_agent(state: TravelState):
         task_id=build_task_id(run.request_id, "final_agent"),
         status=status,
         data=final_data,
+        evidence_ids=list(dict.fromkeys(source_ids)),
         warnings=warnings,
         errors=validation_issues,
         execution_time_ms=elapsed_ms(started),
@@ -159,9 +165,6 @@ async def final_agent(state: TravelState):
     return {
         "final_agent_result": result.model_dump(mode="json"),
         "messages": [AIMessage(content=answer)],
-        "validated_answer": answer,
-        "final_draft": draft.model_dump(mode="json") if draft is not None else None,
         "output_attempts": run.attempts,
-        "response_validation_errors": validation_issues,
         "llm_calls": state.get("llm_calls", 0) + run.attempts,
     }

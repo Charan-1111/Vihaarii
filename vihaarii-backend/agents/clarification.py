@@ -54,7 +54,5 @@ def clarification_agent(state: TravelState) -> dict:
     return {
         "clarification_agent_result": result.model_dump(mode="json"),
         "messages": [AIMessage(content=message)],
-        "validated_answer": message,
-        "clarification_message": message,
         "clarification_required": True,
     }

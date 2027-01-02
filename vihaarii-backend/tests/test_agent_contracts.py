@@ -54,14 +54,14 @@ class AgentContractTests(unittest.IsolatedAsyncioTestCase):
         reply = clarification_agent({**state, **invalid})
         result = ClarificationAgentResult.model_validate(reply["clarification_agent_result"])
         self.assertEqual(result.task_id, "r2.clarification")
-        self.assertEqual(result.data.message, reply["validated_answer"])
+        self.assertEqual(result.data.message, reply["messages"][0].content)
         self.assertIn("1. Goa, India", result.data.message)
 
     async def test_deterministic_answer_is_not_a_fallback(self):
         update = await final_agent({"request_id": "r3", "travel_intent": {"requested_services": ["hotel"]}})
         result = FinalAgentResult.model_validate(update["final_agent_result"])
         self.assertEqual(result.task_id, "r3.final_agent")
-        self.assertEqual(result.data.validated_answer, update["validated_answer"])
+        self.assertEqual(result.data.validated_answer, update["messages"][0].content)
         self.assertFalse(result.data.fallback_used)
         self.assertIsNone(result.data.draft)
 

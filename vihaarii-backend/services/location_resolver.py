@@ -5,9 +5,10 @@ from constants.search_limits import (
     MAX_ORIGIN_AIRPORTS,
 )
 from graph import TravelState
+from services.agent_contracts import empty_result
 from logic import find_nearby_airports
 from models import (
-    FlightProviderResult, GeocodingAddress, GeocodingResult, LocationResolution, TravelIntent,
+    GeocodingAddress, GeocodingResult, LocationResolution, TravelIntent,
 )
 from utils import get_geolocation_for_provided_place
 
@@ -125,11 +126,12 @@ class LocationResolver:
                 else:
                     resolution = await self.resolve_place(place, country, region)
                     if resolution.status == "PROVIDER_FAILED":
-                        failure = FlightProviderResult(
-                            provider="nominatim", data_type="FLIGHT_STATUS", status="FAILED",
-                            errors=resolution.errors,
-                        )
-                        return {"flight_results": failure.model_dump(mode="json"), "pending_location": None}
+                        skipped = empty_result(state, "flight", skip_reason="LOCATION_RESOLUTION_FAILED")
+                        skipped.errors = [error.code for error in resolution.errors]
+                        return {
+                            "flight_agent_result": skipped.model_dump(mode="json"),
+                            "pending_location": None,
+                        }
                     if resolution.status == "NOT_FOUND":
                         return self.ask(side, "not_found")
                     if resolution.status == "AMBIGUOUS":

@@ -17,17 +17,6 @@ from services.telemetry import record_search_attempt
 from langchain_core.messages import AIMessage
 
 
-# TODO
-"""
-TODO:
-Important flight-specific dependency
-Your services/location_resolver.py can create a failed flight provider result before the flight agent executes.
-
-When you migrate that path, represent the flight agent as SKIPPED with a location-resolution reason, and preserve the underlying geocoding failure for your existing routing and evidence behavior.
-
-The flight agent itself never ran in that situation.
-"""
-
 class FlightAgent:
     def __init__(self, http_client):
         self.http_client = http_client
@@ -125,11 +114,6 @@ class FlightAgent:
 
         return {
             "flight_agent_result" : result.model_dump(mode= "json"),
-            "flight_results" : (
-                result.data.model_dump(mode= "json")
-                if result.data is not None
-                else None
-            ),
             "flight_attempts": attempts,
             "messages" : [
                 AIMessage(

@@ -9,47 +9,19 @@ from models.agent_types import (
 from models.evidence import TravelEvidence
 from models.agent_result import AgentResult
 from models.hotel import HotelSearchResult
+from services.agent_contracts import read_result
 
 
-def get_hotel_agent_result(
-    state : TravelState
-) -> HotelAgentResult | None:
-    raw_result = state.get("hotel_agent_result")
-
-    if raw_result is None:
-        return None
-
-    return HotelAgentResult.model_validate(
-        raw_result
-    )
+def get_hotel_agent_result(state: TravelState) -> HotelAgentResult | None:
+    return read_result(state, "hotel")
 
 
-
-def get_flight_agent_result(
-    state : TravelState
-) -> FlightAgentResult | None:
-    raw_result = state.get("flight_agent_result")
-
-    if raw_result is None:
-        return None
-
-    return FlightAgentResult.model_validate(
-        raw_result
-    )
+def get_flight_agent_result(state: TravelState) -> FlightAgentResult | None:
+    return read_result(state, "flight")
 
 
-def get_itinerary_agent_result(
-    state : TravelState
-) -> ItineraryAgentResult | None:
-    raw_result = state.get("itinerary_agent_result")
-
-    if raw_result is None:
-        return None
-
-    return ItineraryAgentResult.model_validate(
-        raw_result
-    )
-
+def get_itinerary_agent_result(state: TravelState) -> ItineraryAgentResult | None:
+    return read_result(state, "itinerary")
 
 
 def has_usable_data(
@@ -91,9 +63,6 @@ def get_accepted_hotels(
         return []
 
     if result.data.provider != "tavily":
-        return []
-
-    if result.task_id != f"{state['request_id']}.hotel_agent":
         return []
 
     accepted_ids = [
@@ -150,7 +119,6 @@ def build_flight_context(
 ) -> dict:
     result = get_flight_agent_result(state)
 
-
     if result is None:
         return {
             "execution_status" : "NOT_EXECUTED",
@@ -161,9 +129,8 @@ def build_flight_context(
 
     usable = (
         has_usable_data(result)
-        and result.task_id == (
-            f"{state['request_id']}.flight_agent"
-        )
+        and result.data.provider == "aviationstack"
+        and result.evidence_ids == [record.source_id for record in evidence.flights]
         and evidence.flight_status in {
             "SUCCESS",
             "PARTIAL_SUCCESS"

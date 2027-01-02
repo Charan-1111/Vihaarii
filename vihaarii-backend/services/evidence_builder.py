@@ -2,12 +2,35 @@ import re
 
 from pydantic import ValidationError
 
-from models import FlightProviderResult, HotelSearchResult, ProviderResult
 from models.evidence import FlightEvidence, HotelResearchEvidence, TravelEvidence
 from models.flight import FlightCapabilities
+from services.agent_contracts import empty_result, read_result
 from services.offer_policy import current_offer, fingerprint
 from services.telemetry import metric
-from models.agent_types import HotelAgentResult, FlightAgentResult
+
+
+def link_search_result(state, service, provider_data, records):
+    """Bind the execution outcome to the exact records accepted for this snapshot."""
+    agent = read_result(state, service)
+    if agent is None:
+        return empty_result(state, service, error="MISSING_AGENT_RESULT").model_dump(mode="json")
+    if agent.status == "SKIPPED":
+        return {**agent.model_dump(mode="json"), "evidence_ids": []}
+
+    values = agent.model_dump(mode="json")
+    values["data"] = provider_data
+    values["evidence_ids"] = [record.source_id for record in records]
+    if not provider_data or provider_data["status"] == "FAILED":
+        values["status"] = "FAILED"
+        if not agent.errors:
+            values["errors"] = ["EVIDENCE_REJECTED"]
+            values["retryable"] = False
+    elif provider_data["status"] == "PARTIAL_SUCCESS" and agent.status == "SUCCESS":
+        values["status"] = "PARTIAL_SUCCESS"
+        values["warnings"].append("Some provider records failed evidence validation.")
+
+    return type(agent).model_validate(values).model_dump(mode="json")
+
 
 def normalize_searches(state: dict) -> dict:
     """Keep the public provider lists and turn-local source indices aligned."""
@@ -16,22 +39,25 @@ def normalize_searches(state: dict) -> dict:
         request_id=state.get("request_id"), request_fingerprint=fingerprint(intent)
     )
     requested = intent.get("requested_services") or []
-    output = {"flight_results": None, "hotel_results": None}
-    for service, schema, provider in (
-        ("flight", FlightProviderResult, "aviationstack"),
-        ("hotel", ProviderResult[HotelSearchResult], "tavily"),
-    ):
+    normalized = {}
+    for service, provider in (("flight", "aviationstack"), ("hotel", "tavily")):
         if service not in requested:
             continue
-        key = f"{service}_results"
-        try:
-            result = schema.model_validate(state.get(key))
-        except ValidationError:
-            metric("provider_evidence_rejected_total", provider=provider, reason="schema")
+        agent = read_result(state, service)
+        if agent and agent.status == "SKIPPED":
+            if service == "flight":
+                evidence.geocoding_failed = "LOCATION_RESOLUTION_FAILED" in agent.warnings
             setattr(evidence, f"{service}_status", "FAILED")
             continue
-        geo = service == "flight" and result.provider == "nominatim" and result.status == "FAILED"
-        if result.provider != provider and not geo:
+        if agent is None or agent.data is None:
+            setattr(evidence, f"{service}_status", "FAILED")
+            continue
+
+        # The specialized contract already validated the provider payload.
+        result = agent.data.model_copy(deep=True)
+        if agent.status == "FAILED":
+            result.status = "FAILED"
+        if result.provider != provider:
             metric("provider_evidence_rejected_total", provider=provider, reason="source")
             setattr(evidence, f"{service}_status", "FAILED")
             continue
@@ -48,7 +74,6 @@ def normalize_searches(state: dict) -> dict:
 
         if service == "flight":
             result.capabilities = FlightCapabilities()
-            evidence.geocoding_failed = geo
             valid = []
             for flight in result.results[:10]:
                 if (
@@ -82,33 +107,16 @@ def normalize_searches(state: dict) -> dict:
                 HotelResearchEvidence(source_id=f"{evidence.snapshot_id}:H{index}")
                 for index, _ in enumerate(result.results, 1)
             ]
-        output[key] = result.model_dump(mode="json")
+        normalized[service] = result.model_dump(mode="json")
 
-    raw_agent_result = state.get("hotel_agent_result")
-
-    if "hotel" in requested and raw_agent_result is not None:
-        hotel_result = HotelAgentResult.model_validate(
-            raw_agent_result
-        )
-
-        evidence_ids = [
-            record.source_id
-            for record in evidence.hotel_research
-        ]
-
-        normalized_data = output.get("hotel_results")
-
-        if normalized_data is not None:
-            updated_result = HotelAgentResult.model_validate({
-                **hotel_result.model_dump(mode= "json"),
-                "data": normalized_data,
-                "evidence_ids": evidence_ids
-            })
-
-            output["hotel_agent_result"] = (
-                updated_result.model_dump(mode= "json")
+    output = {}
+    # Run even after schema/source rejection so no raw success survives.
+    for service, records in (("flight", evidence.flights), ("hotel", evidence.hotel_research)):
+        if service in requested:
+            output[f"{service}_agent_result"] = link_search_result(
+                state, service, normalized.get(service), records
             )
-            
+
     output["travel_evidence"] = evidence.model_dump(mode="json")
     return output
 
@@ -130,10 +138,24 @@ def current_evidence(state: dict) -> TravelEvidence:
     if state.get("request_id") and not evidence.request_fingerprint:
         return TravelEvidence()
     services = intent.get("requested_services") or []
-    if "flight" not in services or evidence.flight_status not in {"SUCCESS", "PARTIAL_SUCCESS"}:
-        evidence.flights = []
-    if "hotel" not in services or evidence.hotel_status not in {"SUCCESS", "PARTIAL_SUCCESS"}:
-        evidence.hotel_research = []
+    # A valid snapshot must still match the current task and its accepted records.
+    for service, records in (("flight", evidence.flights), ("hotel", evidence.hotel_research)):
+        status = getattr(evidence, f"{service}_status")
+        if service not in services or status not in {"SUCCESS", "PARTIAL_SUCCESS"}:
+            records.clear()
+            continue
+
+        result = read_result(state, service)
+        if (
+            result is None
+            or result.status not in {"SUCCESS", "PARTIAL_SUCCESS"}
+            or result.data.status != status
+            or len(result.data.results) != len(records)
+            or result.evidence_ids != [record.source_id for record in records]
+        ):
+            records.clear()
+            setattr(evidence, f"{service}_status", "FAILED")
+
     evidence.selected_prices = tuple(
         price for price in evidence.selected_prices if current_offer(price, intent)
     )

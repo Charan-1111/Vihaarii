@@ -1,9 +1,11 @@
 import logging
+import re
 
 from gaurdrails.generation_errors import itinerary_failure_message
 from gaurdrails.budget_validator import normalize_budget
-from models import PublishedItinerary, TravelIntent
+from models import FlightProviderResult, ProviderError, PublishedItinerary, TravelIntent
 from models.responses import BudgetSummary, TravelResponse, WarningMessage, outcome, search_service_status
+from services.agent_contracts import domain_data, read_result
 from services.evidence_builder import current_evidence
 from services.expense_reconciliation import assess_budget, party_size
 from services.telemetry import metric
@@ -36,7 +38,20 @@ def public_response(state: dict, thread_id: str) -> dict:
         statuses[service] = search_service_status(service, status, trip)
 
         key = f"{service}_results"
-        result = state.get(key)
+        result = domain_data(state, service)
+        if service == "flight" and evidence.geocoding_failed:
+            # A skipped flight has no payload. Preserve the public geocoding diagnostic.
+            flight = read_result(state, "flight")
+            result = FlightProviderResult(
+                provider="nominatim", data_type="FLIGHT_STATUS", status="FAILED",
+                errors=[
+                    ProviderError(
+                        code=code if re.fullmatch(r"[A-Z_]{1,48}", code) else "PROVIDER_ERROR",
+                        message="Some provider data could not be retrieved or validated.",
+                    )
+                    for code in (flight.errors if flight else [])
+                ],
+            ).model_dump(mode="json")
         if result and result["status"] == status:
             providers[key] = result
 
@@ -67,7 +82,7 @@ def public_response(state: dict, thread_id: str) -> dict:
                 "Hotel prices and room availability are unverified.",
             )
 
-    plan = state.get("itinerary") if "itinerary" in services else None
+    plan = domain_data(state, "itinerary") if "itinerary" in services else None
     errors = (
         state.get("itinerary_validation_errors", []) if "itinerary" in services else []
     )
@@ -116,15 +131,22 @@ def public_response(state: dict, thread_id: str) -> dict:
                     "Some schedule details could not be verified.",
                 )
 
-    if state.get("response_validation_errors"):
-        warn(
-            "OUTPUT_FALLBACK",
-            "Used the default ordering of validated sources.",
-        )
+    terminal = read_result(state, "clarification" if clarification else "final")
+    fallback_used = False
+    if terminal is None or terminal.status in {"FAILED", "SKIPPED"}:
+        answer = "I couldn't prepare the response. Please try again."
+        warn("RESPONSE_FAILED", answer)
+    elif clarification:
+        answer = terminal.data.message
+    else:
+        answer = terminal.data.validated_answer
+        fallback_used = terminal.data.fallback_used
+        if fallback_used:
+            warn("OUTPUT_FALLBACK", "Used the default ordering of validated sources.")
 
     response = TravelResponse(
         thread_id=thread_id,
-        answer=state["validated_answer"],
+        answer=answer,
         travel_intent=intent,
         clarification_required=clarification,
         missing_fields=state.get("missing_fields", []),
@@ -146,7 +168,7 @@ def public_response(state: dict, thread_id: str) -> dict:
         state["request_id"],
         response.planning_status,
         response.llm_calls,
-        bool(state.get("response_validation_errors")),
+        fallback_used,
     )
 
     return response.model_dump(mode="json")

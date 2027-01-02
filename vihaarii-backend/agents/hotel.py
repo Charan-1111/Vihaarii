@@ -74,11 +74,6 @@ def hotel_agent(state: TravelState):
         "hotel_agent_result" : result.model_dump(
             mode= "json"
         ),
-        "hotel_results" : (
-            result.data.model_dump(mode= "json")
-            if result.data is not None
-            else None
-        ),
         "hotel_attempts" : attempts,
         "messages" : [
             AIMessage(

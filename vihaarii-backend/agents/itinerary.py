@@ -27,6 +27,7 @@ from services.agent_execution import (
     build_task_id,
     elapsed_ms,
 )
+from services.agent_contracts import itinerary_sources
 from services.agent_context import build_agent_context
 
 
@@ -137,7 +138,8 @@ async def itinerary_agent(state: TravelState, *, graph_recovery: bool = False):
             if published_itinerary is not None
             else "FAILED"
         ),
-        data= published_itinerary,
+        data=published_itinerary,
+        evidence_ids=itinerary_sources(published_itinerary),
         errors= errors,
         execution_time_ms=elapsed_ms(started) + (
             state.get("itinerary_agent_result") or {}
@@ -147,11 +149,6 @@ async def itinerary_agent(state: TravelState, *, graph_recovery: bool = False):
 
     return {
         "itinerary_agent_result" : result.model_dump(mode= "json"),
-        "itinerary" : (
-            published_itinerary.model_dump(mode= "json")
-            if published_itinerary is not None
-            else None
-        ),
         "itinerary_attempts": run.attempts,
         "itinerary_deadline": deadline,
         "itinerary_retry_at": run.retry_at,

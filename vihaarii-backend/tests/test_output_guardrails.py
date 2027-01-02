@@ -21,7 +21,8 @@ from models import AirportData, TravelIntent, TravelResponse
 from models.expense import ProviderPrice
 from services.evidence_builder import current_evidence, normalize_searches
 from services.offer_policy import TRUSTED_OFFERS, current_offer, fingerprint
-from tests.test_evidence import FLIGHTS, HOTELS, INTENT, PLAN
+from tests.test_evidence import FLIGHTS, HOTELS, INTENT, PLAN, flight_result
+from models import FlightProviderResult, HotelSearchResult, ProviderResult
 
 
 class RetryTests(unittest.IsolatedAsyncioTestCase):
@@ -45,7 +46,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(issue["field"], "days.0.activities.1")
         self.assertNotIn("PRIVATE_DRAFT", str(repair) + str(result))
         self.assertEqual(result["itinerary_attempts"], 2)
-        self.assertIsNotNone(result["itinerary"])
+        self.assertIsNotNone(result["itinerary_agent_result"]["data"])
 
     async def test_malformed_json_is_distinct_from_schema_failure(self):
         with self.assertRaises(OutputParserException) as caught:
@@ -54,7 +55,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         result = await itinerary_agent(self.state)
         self.assertEqual(result["itinerary_validation_errors"][0]["code"], "INVALID_JSON")
         self.assertNotIn("PRIVATE_INVALID_JSON", str(result))
-        self.assertIsNone(result["itinerary"])
+        self.assertIsNone(result["itinerary_agent_result"]["data"])
 
     async def test_semantic_repair_and_timeout(self):
         rejected = dict(PLAN, destination="Wrong")
@@ -112,7 +113,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["itinerary_validation_errors"][0]["code"], "DEADLINE_EXCEEDED")
 
     async def test_selection_repair(self):
-        state = dict(travel_intent=dict(INTENT, requested_services=["flight"]), flight_results=FLIGHTS)
+        state = dict(travel_intent=dict(INTENT, requested_services=["flight"]), request_id="test", flight_agent_result=flight_result())
         state.update(normalize_searches(state))
         ref = state["travel_evidence"]["flights"][3]["source_id"]
         model = AsyncMock(side_effect=[
@@ -123,17 +124,18 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             result = await final_agent(state)
         self.assertEqual(result["output_attempts"], 2)
         self.assertIn("UNKNOWN_EVIDENCE", model.call_args.args[0][1].content)
-        self.assertIn("AB103", result["validated_answer"])
-        self.assertNotIn("AB100", result["validated_answer"])
-        self.assertFalse(result["response_validation_errors"])
+        self.assertIn("AB103", result["final_agent_result"]["data"]["validated_answer"])
+        self.assertEqual(result["final_agent_result"]["evidence_ids"], [ref])
+        self.assertNotIn("AB100", result["final_agent_result"]["data"]["validated_answer"])
+        self.assertFalse(result["final_agent_result"]["data"]["validation_issues"])
 
     def test_stale_snapshot_and_empty_results(self):
-        state = dict(travel_intent=dict(INTENT, requested_services=["flight"]), flight_results=FLIGHTS)
+        state = dict(travel_intent=dict(INTENT, requested_services=["flight"]), request_id="test", flight_agent_result=flight_result())
         state.update(normalize_searches(state))
         state["travel_intent"]["adults"] = 5
         self.assertFalse(current_evidence(state).flights)
-        state["flight_results"] = dict(FLIGHTS, results=[])
-        self.assertEqual(normalize_searches(state)["flight_results"]["status"], "NO_RESULTS")
+        state["flight_agent_result"]["data"]["results"] = []
+        self.assertEqual(normalize_searches(state)["flight_agent_result"]["data"]["status"], "NO_RESULTS")
 
     def test_quote_binding_and_age(self):
         now = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -159,9 +161,9 @@ class OutputGraphTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false"))
         self.extract = self.enterContext(patch("agents.travel_intent.extract_travel_intent"))
         self.flight = self.enterContext(patch(
-            "graph.builder.FlightAgent.flight_agent", new=AsyncMock(return_value={"flight_results": FLIGHTS})
+            "agents.flight.search_flights", new=AsyncMock(return_value=FlightProviderResult.model_validate(FLIGHTS))
         ))
-        self.hotel = self.enterContext(patch("graph.builder.hotel_agent", return_value={"hotel_results": HOTELS}))
+        self.hotel = self.enterContext(patch("agents.hotel.tavily_search", return_value=ProviderResult[HotelSearchResult].model_validate(HOTELS)))
         self.planner = self.enterContext(patch("agents.itinerary.structured_llm", ainvoke=AsyncMock()))
         self.selector = self.enterContext(patch("agents.final_agent.structured_llm", ainvoke=AsyncMock()))
         self.graph = build_travel_agent([
@@ -262,10 +264,12 @@ class OutputGraphTests(unittest.IsolatedAsyncioTestCase):
             requested_services=["flight", "hotel", "itinerary"],
             currency="INR", total_budget=1000, total_budget_scope="PER_GROUP",
         ))
-        self.flight.return_value = {
-            "flight_results": dict(FLIGHTS, results=FLIGHTS["results"][:1])
-        }
-        self.hotel.return_value = {"hotel_results": dict(HOTELS, status="SUCCESS", errors=[])}
+        self.flight.return_value = FlightProviderResult.model_validate(
+            dict(FLIGHTS, results=FLIGHTS["results"][:1])
+        )
+        self.hotel.return_value = ProviderResult[HotelSearchResult].model_validate(
+            dict(HOTELS, status="SUCCESS", errors=[])
+        )
         day = PLAN["days"][0]
         self.planner.ainvoke.return_value = dict(
             PLAN, destination="GOI", days=[day, dict(day, day=2)], duration_days=2,
